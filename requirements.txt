@@ -1,0 +1,7 @@
+numpy==1.26.4
+mediapipe==0.10.21
+opencv-contrib-python==4.11.0.86
+protobuf==4.25.8
+onnxruntime==1.22.1
+PyYAML==6.0.2
+six==1.17.0
