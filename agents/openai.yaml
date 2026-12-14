@@ -1,4 +1,4 @@
 interface:
   display_name: "多语言唇语盲读"
-  short_description: "从无声视频估计发音和字词数量，核对重复口型并还原多语候选原话"
+  short_description: "从无声视频估计字词数、核对口型并推测原话，支持中英混说等多语场景"
   default_prompt: "用 $lip-reading 盲读这个视频，按需选择语言和工具，先估发音与字词数量，再确认能读出的内容，最后补全候选原话。"

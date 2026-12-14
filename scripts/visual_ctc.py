@@ -61,7 +61,7 @@ def decode(v,root,args,alignment,emit):
     views=[v,v[:,:,::-1].copy()]
     full=[infer(view) for view in views]
     first=full[0][0]
-    if args.cuts:
+    if args.cuts is not None:
         cuts=[round(t*25) for t in args.cuts]
     else:
         cuts=[]

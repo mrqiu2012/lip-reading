@@ -12,7 +12,11 @@ from pathlib import Path
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('video', type=Path)
-parser.add_argument('--language','--lang', default='auto', help='Any language tag. auto leaves language open.')
+parser.add_argument('--language','--lang', default='auto', help='Any language tag. auto tracks motion; zh-en or en-zh selects mixed speech.')
+parser.add_argument('--mixed-backend', choices=['auto','cocovsr','dual'], default='auto',
+                    help='Mixed speech: local CoCoVSR if configured, or compare zh and en separately')
+parser.add_argument('--cocovsr-home', type=Path, default=os.getenv('COCOVSR_HOME') or None,
+                    help='Trusted local CoCoVSR root containing src and checkpoints')
 parser.add_argument('--ctc-dir', type=Path, help='Compatible local visual CTC model and tokens directory')
 parser.add_argument('--alignment',choices=['mesh','blaze'],default=None)
 parser.add_argument('--runtime', type=Path, default=os.getenv('CNVSRC_HOME') or
@@ -30,7 +34,10 @@ if not language:
 src = args.video.expanduser().resolve()
 rt = args.runtime.expanduser().resolve()
 modeldir=args.ctc_dir.expanduser().resolve() if args.ctc_dir else None
-if modeldir is None and re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*',language):
+mixed=language in {'zh-en','en-zh'} and not modeldir
+if not mixed and args.mixed_backend!='auto':
+    parser.error('--mixed-backend requires --language zh-en or en-zh without --ctc-dir')
+if modeldir is None and not mixed and re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*',language):
     for code in dict.fromkeys([language,language.split('-')[0]]):
         candidate=rt/'模型'/code
         if (candidate/'tokens.json').is_file() and (candidate/'lipread_ctc.int8.onnx').is_file():
@@ -96,7 +103,7 @@ def frames():
 def track():
     ids=[197,2,33,133,362,263,61,291,61,40,37,0,267,270,291,321,314,17,84,91,78,81,13,311,308,402,14,178]
     gray, marks, blaze_marks = [], [], []
-    limit=500 if modeldir and not args.motion_only else 750
+    limit=500 if (modeldir or mixed) and not args.motion_only else 750
     with ExitStack() as stack:
         mesh=stack.enter_context(mp.solutions.face_mesh.FaceMesh(max_num_faces=2,
             refine_landmarks=True,min_detection_confidence=.55))
@@ -139,7 +146,7 @@ def track():
            a[i]-max(a[max(0,i-4):i].min(), a[i+1:i+5].min())>.025]
     emit('motion',frames=len(m),fps=FPS,interpolated=int(sum(~good)),start=args.start,
          median_mouth_px=round(float(np.median(width)),1),opening_peaks_s=[i/FPS for i in peaks])
-    if args.motion_only or (not modeldir and not mandarin):
+    if args.motion_only or (not mixed and not modeldir and not mandarin):
         if not args.motion_only:
             emit('visual_only',language=language,reason='No single model selected. Compare language candidates or supply a matching local backend.')
         return
@@ -157,6 +164,7 @@ def track():
             ref=np.array([reference[i:j].mean(0) for i,j in [(36,42),(42,48),(31,36),(48,68)]])
         else:
             print('Unreliable BlazeFace tracking. Using mesh alignment.',file=sys.stderr)
+    side=96 if mixed else 88
     out=[]
     for i,im in enumerate(gray):
         r=min(6,i,len(gray)-1-i)
@@ -165,11 +173,11 @@ def track():
         M=cv2.estimateAffinePartial2D(s[:8],ref,method=cv2.LMEDS)[0]
         if M is None:
             raise SystemExit('Unstable landmark alignment')
-        M[:,2]=44-M[:,:2]@(s[3] if use_blaze else s[8:].mean(0))
-        out.append(cv2.warpAffine(im,M,(88,88)))
+        M[:,2]=side//2-M[:,:2]@(s[3] if use_blaze else s[8:].mean(0))
+        out.append(cv2.warpAffine(im,M,(side,side)))
     return np.array(out),('blaze' if use_blaze else 'mesh')
 
-def run(v):
+def run(v,emit=emit):
     import torch
     import yaml
     sys.path.insert(0,str(rt/'vendor'))
@@ -212,7 +220,7 @@ def run(v):
         events=full[0][0]
         if not events:
             raise SystemExit('No stable speech events. Do not infer a sentence from silence.')
-        if args.cuts:
+        if args.cuts is not None:
             cuts=[round(c*FPS) for c in args.cuts]
         else:
             cuts=[]
@@ -252,8 +260,12 @@ if __name__=='__main__':
     video=track()
     if video is not None:
         crops,alignment=video
-        if modeldir:
-            sys.path.insert(0,str(Path(__file__).resolve().parent))
+        sys.path.insert(0,str(Path(__file__).resolve().parent))
+        if mixed:
+            from mixed import decode_mixed
+            args.cuts = args.cuts or []  # Keep both models on the same window.
+            decode_mixed(crops,rt,args,language,alignment,run,emit)
+        elif modeldir:
             from visual_ctc import decode
             decode(crops,modeldir,args,alignment,emit)
         else:
